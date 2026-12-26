@@ -14,7 +14,7 @@ When a configured app starts (its first instance), the corresponding enable scri
 ## How it works
 
 1. **Config** (`~/.vibe-config.json`) — stores global scripts (enable/disable for each operation) and a list of configured apps with per-app operation flags.
-2. **Monitor** — polls `/proc` every second, counts instances of each configured binary (by basename, e.g. `firefox`), and fires the enable/disable scripts on transitions.
+2. **Monitor** — polls `/proc` every second, counts instances of each configured process by name (the `comm` shown in process lists, e.g. `cs2` — works with Steam/Proton games), and fires the enable/disable scripts on transitions.
 3. **Scripts** — your original toggle scripts are kept untouched. On startup, the app generates idempotent wrapper scripts in `~/.local/share/vibrance/` that only act when the display isn't already in the desired state (Vibrance via `${XDG_RUNTIME_DIR:-/tmp}/nvibrant-state`, VRR via `kscreen-doctor -o`).
 4. **UI** — a Fyne desktop app with three tabs:
    - **Scripts** — edit the 4 enable/disable script paths
@@ -63,7 +63,7 @@ The config file `~/.vibe-config.json` is created on first save. Example:
 
 Notes:
 
-- App matching is by binary basename (or full path — the basename is extracted).
+- App matching is by process name (the `comm` shown in btop-style process lists, e.g. `cs2`) — this is what makes Proton/game launcher processes detectable. A full path or `.exe` suffix is also accepted in the field and the name is extracted from it.
 - "Start at login" writes `~/.config/autostart/vibrance.desktop` (with the app icon included).
 - The generated wrappers are idempotent: enable scripts check the current state first, so repeated triggers never flip the display the wrong way.
 - The original toggle scripts (`toggle_vibrance.sh`, `toggle_vrr.sh`) are never modified or overwritten by this project.

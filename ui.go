@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"strings"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/app"
@@ -10,17 +11,57 @@ import (
 )
 
 type UI struct {
-	cfg      *Config
-	monitor  *Monitor
-	status   *widget.Label
-	list     *widget.List
-	selected int
-	tray     *trayController
-	window   fyne.Window
+	cfg         *Config
+	monitor     *Monitor
+	status      *widget.Label
+	selected    int
+	tray        *trayController
+	window      fyne.Window
+	appsContent *fyne.Container
+	appsScroll  *container.Scroll
+	addBtn      *widget.Button
+	editBtn     *widget.Button
+	delBtn      *widget.Button
 }
 
 func NewUI(cfg *Config, mon *Monitor) *UI {
 	return &UI{cfg: cfg, monitor: mon, selected: -1}
+}
+
+func (u *UI) renderApps() {
+	if u.appsContent == nil {
+		return
+	}
+	u.appsContent.RemoveAll()
+	if len(u.cfg.Apps) == 0 {
+		u.appsContent.Add(widget.NewLabel("(no apps configured yet — use “Add app”)"))
+	}
+	for i, e := range u.cfg.Apps {
+		i, e := i, e
+		marker := "[ ]"
+		if u.selected == i {
+			marker = "[x]"
+		}
+		text := fmt.Sprintf("%s  %s  —  saturation=%v  vrr=%v", marker, e.Binary, e.ColorSaturation, e.VariableRefreshRate)
+		row := widget.NewButton(text, func() {
+			if u.selected == i {
+				u.selected = -1
+			} else {
+				u.selected = i
+			}
+			u.renderApps()
+		})
+		row.Alignment = widget.ButtonAlignLeading
+		u.appsContent.Add(row)
+	}
+	u.appsContent.Refresh()
+	if u.editBtn != nil {
+		if u.selected >= 0 && u.selected < len(u.cfg.Apps) {
+			u.editBtn.Enable()
+		} else {
+			u.editBtn.Disable()
+		}
+	}
 }
 
 func (u *UI) Run(trayMode bool) {
@@ -68,25 +109,8 @@ func (u *UI) Run(trayMode bool) {
 	u.status = widget.NewLabel("Click \"Save config\" to apply.")
 	u.status.Wrapping = fyne.TextWrapWord
 
-	u.list = widget.NewList(
-		func() int { return len(u.cfg.Apps) },
-		func() fyne.CanvasObject {
-			return widget.NewLabel("")
-		},
-		func(id widget.ListItemID, o fyne.CanvasObject) {
-			if int(id) >= len(u.cfg.Apps) {
-				return
-			}
-			e := u.cfg.Apps[int(id)]
-			o.(*widget.Label).SetText(fmt.Sprintf("%s  —  saturation=%v  vrr=%v", e.Binary, e.ColorSaturation, e.VariableRefreshRate))
-		},
-	)
-	u.list.OnSelected = func(id widget.ListItemID) {
-		u.selected = int(id)
-	}
-	u.list.OnUnselected = func(widget.ListItemID) {
-		u.selected = -1
-	}
+	u.appsContent = container.NewVBox()
+	u.appsScroll = container.NewScroll(u.appsContent)
 
 	var bin *widget.Entry
 
@@ -95,13 +119,12 @@ func (u *UI) Run(trayMode bool) {
 		scanWin := a.NewWindow("Running apps")
 		scanWin.Resize(fyne.NewSize(520, 420))
 
+		count := len(procs)
 		scanList := widget.NewList(
-			func() int { return len(procs) },
-			func() fyne.CanvasObject {
-				return widget.NewLabel("")
-			},
+			func() int { return count },
+			func() fyne.CanvasObject { return widget.NewLabel("") },
 			func(id widget.ListItemID, o fyne.CanvasObject) {
-				if int(id) >= len(procs) {
+				if int(id) >= count {
 					return
 				}
 				p := procs[int(id)]
@@ -113,10 +136,12 @@ func (u *UI) Run(trayMode bool) {
 			},
 		)
 		scanList.OnSelected = func(id widget.ListItemID) {
-			if int(id) >= len(procs) {
+			if int(id) >= count {
 				return
 			}
-			bin.SetText(procs[int(id)].Name)
+			if bin != nil {
+				bin.SetText(procs[int(id)].Name)
+			}
 			scanWin.Close()
 		}
 
@@ -127,27 +152,52 @@ func (u *UI) Run(trayMode bool) {
 		scanWin.Show()
 	})
 
-	addBtn := widget.NewButton("Add / edit app", func() {
-		w2 := a.NewWindow("Add app")
-		w2.Resize(fyne.NewSize(440, 260))
+	// openAppDialog opens the shared add/edit dialog. editIdx == -1 → add.
+	openAppDialog := func(editIdx int) {
+		title := "Add app"
+		if editIdx >= 0 {
+			title = "Edit app"
+		}
+		w2 := a.NewWindow(title)
+		w2.Resize(fyne.NewSize(440, 300))
 		bin = widget.NewEntry()
-		bin.SetPlaceHolder("binary name or path, e.g. firefox")
+		bin.SetPlaceHolder("process name, e.g. cs2")
 		sat := widget.NewCheck("Enable color saturation", nil)
 		vrr := widget.NewCheck("Enable variable refresh rate", nil)
+		if editIdx >= 0 {
+			e := u.cfg.Apps[editIdx]
+			bin.SetText(e.Binary)
+			sat.SetChecked(e.ColorSaturation)
+			vrr.SetChecked(e.VariableRefreshRate)
+		}
 		w2.SetContent(container.NewVBox(
-			widget.NewLabel("Binary:"),
+			widget.NewLabel("Process name:"),
 			bin,
 			scanButton,
 			sat, vrr,
 			widget.NewButton("Save", func() {
-				pat := bin.Text
+				pat := strings.TrimSpace(bin.Text)
 				if pat == "" {
 					return
 				}
+				if editIdx >= 0 {
+					e := u.cfg.Apps[editIdx]
+					e.Binary = pat
+					e.ColorSaturation = sat.Checked
+					e.VariableRefreshRate = vrr.Checked
+					u.cfg.Apps[editIdx] = e
+					u.selected = editIdx
+					u.saveAndRefresh()
+					w2.Close()
+					return
+				}
+				// add: update in place if a config for this name already exists
+				key := binaryOf(pat)
 				for i, e := range u.cfg.Apps {
-					if e.Binary == pat {
+					if binaryOf(e.Binary) == key {
 						u.cfg.Apps[i].ColorSaturation = sat.Checked
 						u.cfg.Apps[i].VariableRefreshRate = vrr.Checked
+						u.selected = i
 						u.saveAndRefresh()
 						w2.Close()
 						return
@@ -158,14 +208,17 @@ func (u *UI) Run(trayMode bool) {
 					ColorSaturation:     sat.Checked,
 					VariableRefreshRate: vrr.Checked,
 				})
+				u.selected = len(u.cfg.Apps) - 1
 				u.saveAndRefresh()
 				w2.Close()
 			}),
 		))
 		w2.Show()
-	})
+	}
 
-	delBtn := widget.NewButton("Remove selected", func() {
+	u.addBtn = widget.NewButton("Add app", func() { openAppDialog(-1) })
+	u.editBtn = widget.NewButton("Edit selected", func() { openAppDialog(u.selected) })
+	u.delBtn = widget.NewButton("Remove selected", func() {
 		if u.selected < 0 || u.selected >= len(u.cfg.Apps) {
 			return
 		}
@@ -193,10 +246,13 @@ func (u *UI) Run(trayMode bool) {
 		disableVRR,
 	)
 
-	appsGroup := container.NewVBox(
-		widget.NewLabel("Configured apps (select to remove):"),
-		container.NewPadded(u.list),
-		container.NewHBox(addBtn, delBtn),
+	u.renderApps()
+
+	appsGroup := container.NewBorder(
+		widget.NewLabel("Configured apps (click a row to select; click again to deselect):"),
+		container.NewHBox(u.addBtn, u.editBtn, u.delBtn),
+		nil, nil,
+		u.appsScroll,
 	)
 
 	closeTrayCheck := widget.NewCheck("Keep running in system tray when the window is closed", nil)
@@ -265,8 +321,6 @@ func (u *UI) saveAndRefresh() {
 		return
 	}
 	u.monitor.UpdateConfig(u.cfg)
-	if u.list != nil {
-		u.list.Refresh()
-	}
+	u.renderApps()
 	u.status.SetText("Saved and applied.")
 }
